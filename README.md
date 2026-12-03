@@ -48,6 +48,25 @@ BoreD is a secure, end-to-end encrypted, reverse tunnel daemon for Kubernetes AP
 }
 ```
 
+## Token signing keys
+
+BoreD verifies client and agent JWTs with the key their `kid` header names:
+
+- `IDP_PUBLIC_KEY` (required): PEM public key, PKCS#1 or SPKI. Verifies tokens
+  without a `kid`, or with a `kid` that is not in the key set.
+- `IDP_JWKS` (optional): JWKS key set, `{ "keys": [...] }`. Every key needs a
+  `kid`. A token whose `kid` is in the set is verified with that key only.
+
+The allowed algorithm follows the key: the JWK `alg` when set, otherwise
+`RS256`/`RS384`/`RS512` for RSA, `PS256`/`PS384`/`PS512` for RSA-PSS and
+`ES256`/`ES384`/`ES512` for EC P-256/P-384/P-521.
+
+Both are served without authentication:
+
+- `/.well-known/public_key`: `IDP_PUBLIC_KEY` as given.
+- `/.well-known/jwks.json`: every key in `IDP_JWKS`, plus `IDP_PUBLIC_KEY`
+  without a `kid`.
+
 ## Browser clients
 
 Client WebSockets (`/client/connect` and `/client/presence`) accept the same IdP

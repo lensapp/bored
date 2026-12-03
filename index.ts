@@ -13,6 +13,7 @@ initExceptionHandler(tunnelAddress);
 const serverPort = parseInt(process.env.PORT || "8080");
 const agentToken = process.env.AGENT_TOKEN || "";
 const idpPublicKey = process.env.IDP_PUBLIC_KEY;
+const idpKeySet = process.env.IDP_JWKS;
 
 if (!idpPublicKey) {
   console.error("missing IDP_PUBLIC_KEY env, cannot continue");
@@ -38,4 +39,4 @@ process.once("SIGINT", () => {
   process.exit(0);
 });
 
-server.start(serverPort, agentToken, idpPublicKey, tunnelAddress);
+server.start(serverPort, agentToken, idpPublicKey, tunnelAddress, idpKeySet);

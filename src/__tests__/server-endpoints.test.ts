@@ -1,6 +1,8 @@
 import { TunnelServer } from "../server";
 import got, { Headers } from "got";
 import { Agent } from "../agent";
+import { generateKeyPairSync, KeyObject } from "crypto";
+import { sign } from "jsonwebtoken";
 
 // jwt.io public key, new tokens can be created in https://jwt.io/
 const idpPublicKey = `-----BEGIN PUBLIC KEY-----
@@ -121,6 +123,83 @@ describe("TunnelServer", () => {
         const res = await get("/client/public-key", { "Authorization": `Bearer this.is.invalid`});
   
         expect(res.statusCode).toBe(403);
+      });
+    });
+  });
+
+  describe("key set", () => {
+    const pemKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const joinKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const clusterKeys = generateKeyPairSync("ec", { namedCurve: "P-384" });
+    const pem = pemKeys.publicKey.export({ type: "spki", format: "pem" }).toString();
+    const joinJwk = { ...joinKeys.publicKey.export({ format: "jwk" }), kid: "join-1", alg: "RS256" };
+    const clusterJwk = { ...clusterKeys.publicKey.export({ format: "jwk" }), kid: "cluster-1" };
+    const keySet = JSON.stringify({ keys: [joinJwk, clusterJwk] });
+    const pemJwk = { ...pemKeys.publicKey.export({ format: "jwk" }), use: "sig" };
+
+    const restart = async (withKeySet: boolean) => {
+      server.stop();
+      server = new TunnelServer();
+      server.disableKeepAlive();
+      await server.start(port, "", pem, tunnelAddress, withKeySet ? keySet : undefined);
+    };
+
+    const clientToken = (privateKey: KeyObject, algorithm: "RS256" | "ES384", kid?: string) =>
+      sign({ sub: "lens-user", clusterId }, privateKey, { algorithm, audience: tunnelAddress, keyid: kid });
+
+    const connectAgent = () => {
+      const ws = { once: jest.fn(), on: jest.fn() };
+
+      server.getAgentsForClusterId(clusterId).push(new Agent({ socket: ws as any, publicKey: "rsa-public-key", server, clusterId, keepalive: 0 }));
+    };
+
+    describe("PEM only", () => {
+      beforeEach(() => restart(false));
+
+      it("serves the PEM key as a key set without bearer token", async () => {
+        const res = await get("/.well-known/jwks.json");
+
+        expect(res.statusCode).toBe(200);
+        expect(res.headers["content-type"]).toBe("application/json");
+        expect(JSON.parse(res.body)).toEqual({ keys: [pemJwk] });
+      });
+
+      it("verifies a token with a kid against the PEM key", async () => {
+        connectAgent();
+
+        const res = await get("/client/public-key", { "Authorization": `Bearer ${clientToken(pemKeys.privateKey, "RS256", "join-1")}` });
+
+        expect(res.statusCode).toBe(200);
+      });
+    });
+
+    describe("PEM and key set", () => {
+      beforeEach(() => restart(true));
+
+      it("serves every key without bearer token", async () => {
+        const res = await get("/.well-known/jwks.json");
+
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body)).toEqual({ keys: [
+          { ...joinJwk, use: "sig" },
+          { ...clusterJwk, use: "sig" },
+          pemJwk
+        ] });
+      });
+
+      it("keeps serving the PEM on /.well-known/public_key", async () => {
+        const res = await get("/.well-known/public_key");
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toBe(pem);
+      });
+
+      it("verifies a token with the key its kid names", async () => {
+        connectAgent();
+
+        const res = await get("/client/public-key", { "Authorization": `Bearer ${clientToken(clusterKeys.privateKey, "ES384", "cluster-1")}` });
+
+        expect(res.statusCode).toBe(200);
       });
     });
   });

@@ -8,6 +8,7 @@ import { handleAgentSocket } from "./request-handlers/agent-socket";
 import { handleClientSocket, handleClientPresenceSocket } from "./request-handlers/client-socket";
 import { EventEmitter } from "events";
 import { clientAuthProtocolPrefix } from "./util";
+import { TrustedKeys } from "./trusted-keys";
 
 export type ClusterId = string;
 export const defaultClusterId: ClusterId = "default";
@@ -18,6 +19,7 @@ export class TunnelServer extends EventEmitter {
 
   public agentToken = "";
   public idpPublicKey = "";
+  public trustedKeys!: TrustedKeys;
   public tunnelAddress?: string;
   public agents: Map<ClusterId, Agent[]> = new Map();
   public presenceSockets: Map<ClusterId, WebSocket[]> = new Map();
@@ -47,9 +49,10 @@ export class TunnelServer extends EventEmitter {
     this.keepAlive = 0;
   }
 
-  start(port = 8080, agentToken: string, idpPublicKey: string, tunnelAddress = process.env.TUNNEL_ADDRESS || ""): Promise<void> {
+  start(port = 8080, agentToken: string, idpPublicKey: string, tunnelAddress = process.env.TUNNEL_ADDRESS || "", idpKeySet?: string): Promise<void> {
     this.agentToken = agentToken;
     this.idpPublicKey = idpPublicKey;
+    this.trustedKeys = new TrustedKeys(idpPublicKey, idpKeySet);
     this.tunnelAddress = tunnelAddress;
 
     this.ws = new Server({
@@ -127,6 +130,13 @@ export class TunnelServer extends EventEmitter {
       res.writeHead(200);
       res.write(this.idpPublicKey);
       res.end();
+
+      return;
+    }
+
+    if (url.pathname === "/.well-known/jwks.json") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(this.trustedKeys.toJwks()));
 
       return;
     }
