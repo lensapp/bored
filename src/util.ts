@@ -50,17 +50,17 @@ export function clientSocketAuthorization(req: IncomingMessage) {
   return { type: "bearer", token: credentials[0].slice(clientAuthProtocolPrefix.length) };
 }
 
-export function verifyClientToken(token: string, server: TunnelServer) {
-  return jwt.verify(token, server.idpPublicKey, {
-    algorithms: ["RS256", "RS384", "RS512"],
-    audience: server.tunnelAddress
-  }) as ClientTokenData;
+function verifyToken(token: string, server: TunnelServer) {
+  const kid = jwt.decode(token, { complete: true })?.header.kid;
+  const { key, algorithms } = server.trustedKeys.keyFor(kid);
+
+  return jwt.verify(token, key, { algorithms, audience: server.tunnelAddress });
 }
 
+export function verifyClientToken(token: string, server: TunnelServer) {
+  return verifyToken(token, server) as ClientTokenData;
+}
 
 export function verifyAgentToken(token: string, server: TunnelServer) {
-  return jwt.verify(token, server.idpPublicKey, {
-    algorithms: ["RS256", "RS384", "RS512"],
-    audience: server.tunnelAddress
-  }) as AgentTokenData;
+  return verifyToken(token, server) as AgentTokenData;
 }

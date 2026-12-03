@@ -3,6 +3,7 @@ import { Client } from "../agent";
 import WebSocket from "ws";
 import { generateKeyPairSync } from "crypto";
 import { sign } from "jsonwebtoken";
+import { TrustedKeys } from "../trusted-keys";
 
 // jwt.io public key, new tokens can be created in https://jwt.io/
 const idpPublicKey = `-----BEGIN PUBLIC KEY-----
@@ -112,7 +113,7 @@ describe("TunnelServer", () => {
       it.each(["signature", "audience", "expiry"])("rejects a token with invalid %s", async (invalid) => {
         const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
-        server.idpPublicKey = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+        server.trustedKeys = new TrustedKeys(keys.publicKey.export({ type: "spki", format: "pem" }).toString());
 
         const token = sign({ sub: "browser-user", clusterId }, keys.privateKey, {
           algorithm: "RS256",
@@ -591,6 +592,86 @@ describe("TunnelServer", () => {
         client.ws.close();
 
         await testPromise;
+      });
+    });
+
+    describe("key set", () => {
+      const pemKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const joinKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const clusterKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const pem = pemKeys.publicKey.export({ type: "pkcs1", format: "pem" }).toString();
+      const keySet = JSON.stringify({ keys: [
+        { ...joinKeys.publicKey.export({ format: "jwk" }), kid: "join-1", alg: "RS256" },
+        { ...clusterKeys.publicKey.export({ format: "jwk" }), kid: "cluster-1" }
+      ] });
+
+      const keys = { pem: pemKeys, join: joinKeys, cluster: clusterKeys };
+      const token = (payload: object, signer: keyof typeof keys, kid?: string) => sign(payload, keys[signer].privateKey, {
+        algorithm: signer === "cluster" ? "ES256" : "RS256",
+        audience: tunnelAddress,
+        ...(kid && { keyid: kid })
+      });
+      const agentToken = (signer: keyof typeof keys, kid?: string) => token({ sub: clusterId }, signer, kid);
+      const clientToken = (signer: keyof typeof keys, kid?: string) => token({ sub: "lens-user", clusterId }, signer, kid);
+
+      const restart = async (withKeySet: boolean) => {
+        server.stop();
+        server = new TunnelServer();
+        server.disableKeepAlive();
+        await server.start(port, "", pem, tunnelAddress, withKeySet ? keySet : undefined);
+      };
+
+      describe("PEM and key set", () => {
+        beforeEach(() => restart(true));
+
+        it.each([
+          ["known kid", "join", "join-1"],
+          ["no kid, signed by PEM key", "pem", undefined],
+          ["unknown kid, signed by PEM key", "pem", "unknown"]
+        ] as const)("accepts agent token with %s", async (_, signer, kid) => {
+          await expect(incomingSocket("agent", { Authorization: `Bearer ${agentToken(signer, kid)}` })).resolves.toHaveProperty("connection", "open");
+        });
+
+        it.each([
+          ["known kid, signed by another key", "pem", "join-1"],
+          ["unknown kid, signed by a key set key", "join", "unknown"],
+          ["no kid, signed by a key set key", "join", undefined]
+        ] as const)("rejects agent token with %s", async (_, signer, kid) => {
+          await expect(incomingSocket("agent", { Authorization: `Bearer ${agentToken(signer, kid)}` })).rejects.toBe("4403");
+        });
+
+        it.each(["connect", "presence"])("accepts client %s with an EC key from the key set", async (endpoint) => {
+          const agent = await incomingSocket("agent", { Authorization: `Bearer ${agentToken("join", "join-1")}` }, 10, false);
+
+          try {
+            const client = incomingSocket("client", { Authorization: `Bearer ${clientToken("cluster", "cluster-1")}` }, 10, true, endpoint);
+
+            await expect(client).resolves.toHaveProperty("connection", "open");
+          } finally {
+            agent.ws.close();
+          }
+        });
+
+        it("rejects client token whose algorithm does not follow the key", async () => {
+          const forged = sign({ sub: "lens-user", clusterId }, joinKeys.privateKey, { algorithm: "RS512", audience: tunnelAddress, keyid: "join-1" });
+
+          await expect(incomingSocket("client", { Authorization: `Bearer ${forged}` })).rejects.toBe("4403");
+        });
+      });
+
+      describe("PEM only", () => {
+        beforeEach(() => restart(false));
+
+        it.each([
+          ["no kid", undefined],
+          ["a kid", "join-1"]
+        ])("accepts agent token with %s signed by the PKCS#1 PEM key", async (_, kid) => {
+          await expect(incomingSocket("agent", { Authorization: `Bearer ${agentToken("pem", kid)}` })).resolves.toHaveProperty("connection", "open");
+        });
+
+        it("rejects client token signed by a key outside the PEM", async () => {
+          await expect(incomingSocket("client", { Authorization: `Bearer ${clientToken("join", "join-1")}` })).rejects.toBe("4403");
+        });
       });
     });
   });
